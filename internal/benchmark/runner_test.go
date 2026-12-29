@@ -152,6 +152,12 @@ func TestValidateRejectsBadConfig(t *testing.T) {
 		{Strategy: StrategySequential, Workload: WorkloadCPU, Tasks: 1, Iterations: 1, TaskMS: MaxTaskMS + 1, Runs: 1},
 		{Strategy: StrategySequential, Workload: WorkloadSleep, Tasks: 1, Iterations: MaxIterations + 1, TaskMS: 1, Runs: 1},
 		{Strategy: StrategySequential, Workload: WorkloadCPU, Tasks: MaxTasks, Iterations: 1, Runs: 2},
+		{Strategy: StrategySequential, Workload: WorkloadCPU, Tasks: 1, Iterations: -5, Runs: 1},
+		{Strategy: StrategySequential, Workload: WorkloadCPU, Tasks: 1, Iterations: 1, Bytes: -1, Runs: 1},
+		{Strategy: StrategySequential, Workload: WorkloadCPU, Tasks: 1, Iterations: 1, TaskMS: -1, Runs: 1},
+		{Strategy: StrategySequential, Workload: WorkloadSleep, Tasks: 1, Iterations: -5, TaskMS: 1, Runs: 1},
+		{Strategy: StrategySequential, Workload: WorkloadSleep, Tasks: 1, Bytes: -8, TaskMS: 1, Runs: 1},
+		{Strategy: StrategySequential, Workload: WorkloadSleep, Tasks: 1, TaskMS: -1, Runs: 1},
 	}
 	for _, cfg := range cases {
 		if err := cfg.Validate(); !errors.Is(err, ErrInvalidConfig) {
