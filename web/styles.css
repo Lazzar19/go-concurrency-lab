@@ -325,6 +325,7 @@ tbody tr { cursor: pointer; }
 tbody tr:hover td { background: #e8ebf0; }
 tbody tr.selected td { background: var(--selected); }
 tbody tr.selected td:first-child { box-shadow: inset 2px 0 0 var(--ink); }
+tbody tr.partial td { color: var(--muted); }
 
 @media (max-width: 900px) {
   .bench, .mast, .strip { display: block; }

@@ -86,6 +86,12 @@ function median(values) {
         return sorted[mid];
     return (sorted[mid - 1] + sorted[mid]) / 2;
 }
+function runIsComplete(run, response) {
+    const tasks = response?.config?.tasks;
+    if (typeof tasks === "number" && tasks > 0)
+        return run.tasks_completed >= tasks;
+    return response?.status === "completed";
+}
 function setRunning(running) {
     state.running = running;
     must("compare").disabled = running;
@@ -180,19 +186,21 @@ function renderTable() {
         return;
     body.replaceChildren();
     for (const strategy of STRATEGIES) {
-        const runs = state.results[strategy.id]?.response?.runs;
+        const response = state.results[strategy.id]?.response;
+        const runs = response?.runs;
         if (!runs?.length)
             continue;
-        const mid = median(runs.map((run) => run.throughput));
+        const complete = runs.filter((run) => runIsComplete(run, response));
+        const mid = median(complete.map((run) => run.throughput));
         runs.forEach((run, index) => {
             const row = document.createElement("tr");
             const selected = state.focus?.strategy === strategy.id && state.focus.run === index;
-            if (selected)
-                row.className = "selected";
+            const partial = !runIsComplete(run, response);
+            row.className = [selected ? "selected" : "", partial ? "partial" : ""].filter(Boolean).join(" ");
             row.tabIndex = 0;
             const cells = [
                 strategy.label,
-                String(index + 1),
+                partial ? String(index + 1) + " (partial)" : String(index + 1),
                 formatRate(run.throughput),
                 formatRate(mid),
                 formatMS(run.e2e.p50_ms),
