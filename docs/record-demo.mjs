@@ -257,7 +257,8 @@ async function captureFrames(page) {
   mkdirSync(framesDir, { recursive: true });
 
   let frameCount = 0;
-  const captureInterval = 83; // ~12fps
+  const captureInterval = 83; // target ~12fps; actual spacing includes screenshot time
+  const timestamps = [];
   let capturing = true;
 
   const captureLoop = async () => {
@@ -267,6 +268,7 @@ async function captureFrames(page) {
           path: join(framesDir, `frame-${String(frameCount).padStart(5, '0')}.png`),
           fullPage: false
         });
+        timestamps.push(Date.now());
         frameCount++;
       } catch (err) {
         log(`Screenshot error: ${err.message}`);
@@ -282,26 +284,49 @@ async function captureFrames(page) {
       capturing = false;
       await capturePromise;
       log(`Captured ${frameCount} frames`);
-      return frameCount;
+      return { frameCount, timestamps };
     }
   };
 }
 
-async function generateGIF() {
+function writeConcatFile(framesDir, timestamps) {
+  const concatPath = join(workDir, 'frames.ffconcat');
+  const lines = ['ffconcat version 1.0'];
+  for (let i = 0; i < timestamps.length; i++) {
+    const name = `frame-${String(i).padStart(5, '0')}.png`;
+    const next = i + 1 < timestamps.length ? timestamps[i + 1] : timestamps[i] + 83;
+    const durationSec = Math.max(0.01, (next - timestamps[i]) / 1000);
+    lines.push(`file '${join(framesDir, name)}'`);
+    lines.push(`duration ${durationSec.toFixed(3)}`);
+  }
+  if (timestamps.length > 0) {
+    const last = `frame-${String(timestamps.length - 1).padStart(5, '0')}.png`;
+    lines.push(`file '${join(framesDir, last)}'`);
+  }
+  writeFileSync(concatPath, lines.join('\n') + '\n');
+  return concatPath;
+}
+
+async function generateGIF(timestamps) {
   log('Generating GIF with ffmpeg palette...');
   
   const framesDir = join(workDir, 'frames');
   const gifPath = join(__dirname, 'demo.gif');
   const palettePath = join(workDir, 'palette.png');
+  const concatPath = writeConcatFile(framesDir, timestamps);
 
-  // Generate palette for better color quality
-  // Intentional 2x timelapse: ~20s real capture → ~10s GIF playback
+  const captureMs = timestamps.length > 1 ? timestamps[timestamps.length - 1] - timestamps[0] : 0;
+  const effectiveFps = captureMs > 0 ? ((timestamps.length - 1) * 1000) / captureMs : 0;
+  log(`Capture span ${captureMs} ms, effective fps ${effectiveFps.toFixed(2)}`);
+
+  // Generate palette for better color quality from real frame timestamps.
+  // Intentional 2x timelapse is applied after concat timing is known.
   log('Generating color palette...');
   await exec('ffmpeg', [
     '-y',
-    '-framerate', '12', // Input: 12fps (explicit)
-    '-pattern_type', 'glob',
-    '-i', join(framesDir, 'frame-*.png'),
+    '-f', 'concat',
+    '-safe', '0',
+    '-i', concatPath,
     '-vf', 'scale=1280:-1:flags=lanczos,palettegen=stats_mode=diff',
     palettePath
   ]);
@@ -311,9 +336,9 @@ async function generateGIF() {
   log('Creating GIF with 2x timelapse (setpts=0.5*PTS)...');
   await exec('ffmpeg', [
     '-y',
-    '-framerate', '12', // Input: 12fps
-    '-pattern_type', 'glob',
-    '-i', join(framesDir, 'frame-*.png'),
+    '-f', 'concat',
+    '-safe', '0',
+    '-i', concatPath,
     '-i', palettePath,
     '-filter_complex', 'setpts=0.5*PTS,scale=1280:-1:flags=lanczos,fps=12[x];[x][1:v]paletteuse=dither=bayer:bayer_scale=5',
     gifPath
@@ -564,7 +589,8 @@ async function recordDemo() {
     await page.waitForTimeout(2000);
 
     // Stop capturing
-    const frameCount = await capture.stop();
+    const captureResult = await capture.stop();
+    const frameCount = captureResult.frameCount;
     
     if (frameCount < 10) {
       throw new Error(`Too few frames captured: ${frameCount}`);
@@ -575,7 +601,7 @@ async function recordDemo() {
     browser = null;
 
     // Generate GIF
-    const gifPath = await generateGIF();
+    const gifPath = await generateGIF(captureResult.timestamps);
 
     // Validate GIF
     const validation = await validateGIF(gifPath);
