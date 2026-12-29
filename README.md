@@ -5,130 +5,56 @@
 ![TypeScript](https://img.shields.io/badge/TypeScript-5.9-blue?style=flat&logo=typescript)
 [![License](https://img.shields.io/badge/license-MIT-blue?style=flat)](LICENSE)
 
-Interactive dashboard for comparing Go concurrency strategies under CPU-bound and sleep-based workloads.
-
-![Demo: comparing Go concurrency strategies](docs/demo.gif)
-
-<sub>Recorded from the dashboard while comparing the four scheduling strategies.</sub>
-
-The project is a learning lab. It compares sequential execution, unbounded fan-out, semaphore-limited fan-out, and a fixed worker pool, and it reports throughput, latency percentiles, goroutine usage, and heap usage. The measurements are controlled experiments, not a formal benchmark suite.
-
-## What it demonstrates
-
-| Strategy | Description | Main trade-off |
-| --- | --- | --- |
-| `sequential` | One task at a time | Simplest baseline, no concurrency |
-| `fanout` | One goroutine per task | Maximum fan-out, more goroutine overhead |
-| `semaphore` | Fan-out with a concurrency limit | Bounded active work |
-| `worker_pool` | Fixed workers consuming a queue | Predictable worker count and queueing |
-
-`queue_size` applies only to `worker_pool`. `0` is an unbuffered queue: the producer waits until a worker takes the task. A larger queue lets tasks wait, and that wait is part of end-to-end latency, not service time. The other strategies ignore `queue_size`.
-
-Two workloads:
-
-- `cpu` hashes a fixed buffer. `iterations` and `bytes` set the amount of work. Duration is an output, so the numbers follow the CPU and `GOMAXPROCS`. This is synthetic scheduling work, not a stand-in for a production service.
-- `sleep` waits `task_ms` and releases the processor. It is the better view of work that is not CPU-bound. More concurrency can raise throughput while tasks are waiting.
-
-Do not read a CPU result and a sleep result as the same kind of comparison.
+Go Concurrency Lab is a learning project with a local web dashboard and an HTTP API. It compares four ways of running synthetic tasks in Go, measuring throughput, latency, goroutines, and heap usage.
 
 ## Quick start
 
-Requires Go 1.27.
+Requires Go 1.27.1 or later. The compiled dashboard is committed to the repository and embedded in the server, so Node.js is only needed to change the frontend.
 
 ```bash
+git clone https://github.com/Lazzar19/go-concurrency-lab.git
+cd go-concurrency-lab
 go run ./cmd/server
 ```
 
-Open [http://127.0.0.1:8080](http://127.0.0.1:8080). With no `HOST`, the process listens on `127.0.0.1`. `PORT` changes the port. `HOST=0.0.0.0` listens on every interface.
+Open [http://127.0.0.1:8080](http://127.0.0.1:8080):
 
-```bash
-PORT=9090 go run ./cmd/server
-```
+1. Select a **Workload**: **CPU** or **Sleep**, and adjust the parameters or choose a preset.
+2. Click **Compare all** to run all four strategies one after another, or choose a strategy and click **Run selected**.
+3. Select a row in the results table to inspect that repetition, or export the results as JSON or CSV.
+4. Click **Cancel** to stop the current benchmark and any remaining strategies in a comparison.
 
-```bash
-HOST=0.0.0.0 PORT=9090 go run ./cmd/server
-```
+Press Ctrl+C to stop the server.
 
-Windows PowerShell:
+![Demo: comparing Go concurrency strategies](docs/demo.gif)
 
-```powershell
-$env:HOST = "127.0.0.1"
-$env:PORT = "9090"
-go run ./cmd/server
-```
+<sub>Accelerated recording of a Sleep workload comparing the four strategies. See [docs/README.md](docs/README.md) for the recording configuration and how to regenerate it.</sub>
 
-CPU results follow `GOMAXPROCS`. The default is the number of logical CPUs Go can see.
+## Strategies and workloads
 
-`SIGINT` or `SIGTERM` cancels the active run and shuts the server down. Both the HTTP server and the run have about 10 seconds to finish.
+| Strategy | How it runs | Trade-off |
+| --- | --- | --- |
+| `sequential` | Runs one task at a time | Baseline with no concurrent execution |
+| `fanout` | Starts one goroutine per task with no limit | Starts all tasks without waiting for a free worker; many tasks mean many goroutines |
+| `semaphore` | Starts one goroutine per task and limits how many execute at once to `concurrency` | Limits active work, but tasks waiting for the semaphore still occupy goroutines |
+| `worker_pool` | Starts `concurrency` workers that take tasks from a channel | Keeps the number of workers fixed; when the queue is full, the producer waits |
 
-## Run with Docker
+Only `worker_pool` uses `queue_size`. With `queue_size: 0`, its channel is unbuffered and the producer waits until a worker receives each task. A positive value sets the channel's buffer size. The other strategies ignore this parameter, although the server still checks its range.
 
-```bash
-docker compose up --build
-```
+Two workloads are available:
 
-The page is at [http://127.0.0.1:8080](http://127.0.0.1:8080). Compose publishes that address on localhost only. Inside the container, `HOST=0.0.0.0`, so the published port can reach the process. The image runs as a non-root user. `/health` returns `ok` once the process is listening.
+- **`cpu`** performs SHA-256 hashing. Each task allocates a buffer of `bytes` bytes and hashes it once. The remaining iterations, out of `iterations` total, hash the previous 32-byte digest. If `iterations` is omitted or zero, the task does one hash; if `bytes` is omitted or zero, the buffer is 32 bytes. At least one of the two must be positive.
+- **`sleep`** waits for `task_ms` milliseconds per task, simulating work that spends most of its time waiting.
 
-A Docker CPU limit or throttle changes CPU numbers. Keep `GOMAXPROCS` the same when you compare two machines or two container limits:
+Compare strategies using the same workload; CPU and sleep results describe different kinds of work.
 
-```bash
-GOMAXPROCS=2 docker compose up --build
-```
+## Using the dashboard
 
-Windows PowerShell:
+The initial form uses **Worker pool**, **CPU**, 40 tasks, concurrency 4, queue size 0, one repetition, and 4,000 iterations. Switching to **Sleep** shows the task duration field, initially 5 ms. These defaults belong to the dashboard only.
 
-```powershell
-$env:GOMAXPROCS = "2"
-docker compose up --build
-```
+The dashboard's CPU workload always uses the default 32-byte buffer. Set a different `bytes` value through the HTTP API.
 
-An empty `GOMAXPROCS` leaves Go's default, which is the CPU count visible inside the container.
-
-## How to read the results
-
-- **Throughput** is finished tasks per second.
-- **End-to-end latency** is the time from submitting a task until it finishes.
-- **Service latency** is the time spent in the workload itself.
-- **P50** is the median latency for the run.
-- **P95 and P99** are the slow tail. A high tail can mean queueing or uneven scheduling even when throughput looks fine.
-- **Goroutines peak** is the highest goroutine count during the run.
-- **Heap peak** is the highest reported heap.
-
-```text
-End-to-end latency = queue or wait time + service time
-Service latency = time spent executing the workload
-```
-
-Percentiles stay on each run. They are not averaged. Throughput across repetitions is summarized with a median. Three repetitions show noise. They are not a statistical proof.
-
-A finished run also reports `go_version`, `gomaxprocs`, and `num_cpu`. Copy those when you compare two runs.
-
-## Limits
-
-| Parameter | Limit |
-| --- | ---: |
-| `tasks` | 1–100,000 |
-| `concurrency` | 0–10,000, or 1–10,000 for `semaphore` and `worker_pool` |
-| `runs` | 1–20 |
-| `queue_size` | 0–100,000 |
-| `iterations` | at most 100,000,000 |
-| `bytes` | at most 16 MiB |
-| `task_ms` | 1–60,000 ms for `sleep` |
-| `tasks * runs` | at most 100,000 |
-
-`queue_size` matters only for `worker_pool`, but a value above the cap is still rejected. `concurrency` is the semaphore size or the worker count. Sequential and fan-out may send `0`. `iterations` and `bytes` size the CPU workload. At least one of them must be positive. `task_ms` sizes the sleep workload. `tasks * runs` bounds the progress monitor and the samples kept for that benchmark.
-
-## Presets
-
-The sidebar presets fill the form. They do not start a run.
-
-| Column | Meaning |
-| --- | --- |
-| Tasks | Tasks in one run |
-| Concurrency | Active tasks, or workers, depending on the strategy |
-| Queue | Worker-pool queue size. Other strategies ignore it |
-| Runs | Repetitions |
-| Iterations | CPU work per task |
+All presets switch the workload to **CPU** and fill in the form without starting a run. They preserve the selected strategy and the task duration used by Sleep.
 
 | Preset | Tasks | Concurrency | Queue | Runs | Iterations |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -136,60 +62,105 @@ The sidebar presets fill the form. They do not start a run.
 | Medium | 2,000 | 8 | 32 | 3 | 8,000 |
 | Heavy | 20,000 | 16 | 128 | 3 | 20,000 |
 
-Presets are starting points for exploration, not canonical benchmark settings. For a meaningful comparison, keep the same preset and the same environment.
+**Compare all** starts a fresh comparison. **Run selected** keeps results from other strategies if the configuration is unchanged, and replaces the previous result for the selected strategy. Changing the configuration clears the displayed results when the next run starts. Reloading the page also clears the displayed results.
 
-## Methodology and limitations
+If a benchmark is already running when the dashboard tries to start one, for example one started through the API or before the page was reloaded, the dashboard shows which benchmark is running and offers two choices:
 
-One benchmark runs at a time. The dashboard runs the four strategies one after another, so they do not share the CPU during a single benchmark. CPU results move with `GOMAXPROCS`, with other processes on the machine, and with a Docker CPU limit or throttle.
+- **Attach** follows that benchmark and shows its result under its own strategy.
+- **Cancel running** cancels that benchmark and then starts the requested run.
 
-```text
-These measurements are intended for learning and controlled comparison.
-They are not a replacement for a formal benchmark suite. Run comparisons
-on the same machine with the same Go version, GOMAXPROCS, workload
-configuration, and container limits.
+If the live stream of a running benchmark drops, the dashboard keeps following the benchmark by polling and reconnecting, and shows "Live stream dropped; still tracking" while the stream is down.
+
+## Reading the results
+
+| Metric | Definition |
+| --- | --- |
+| Throughput | Completed tasks divided by the duration of that repetition, in tasks per second |
+| Median | Median throughput across the complete repetitions of one strategy, shown in the dashboard's **Median** column |
+| End-to-end latency | Time from submitting a task until it finishes, including waiting for scheduling, a semaphore slot, or the worker pool |
+| Service latency | Time spent executing the task's workload |
+| P50, P95, P99 | Latency at or below which approximately 50%, 95%, and 99% of completed tasks fall |
+| Goroutines peak | Highest sampled number of goroutines in the whole process during the repetition |
+| Heap peak | Highest sampled heap usage (`HeapAlloc`) of the whole process during the repetition |
+
+Final percentiles use the nearest-rank method and are calculated separately for each repetition. The API and JSON export also include minimum, maximum, and P90 latency. During a run, the dashboard shows approximate P50 and P95 values from a histogram; these can differ from the final values.
+
+The table has one row per repetition and shows P50 and P99. A repetition that finished fewer tasks than configured, for example because the benchmark was cancelled, is labeled **(partial)** in the **Run** column and is left out of the median. If no repetition of a strategy is complete, the median shows a dash. The cards above the charts show P50, P95, and P99 for the selected repetition. The latency chart compares the selected repetition across strategies. The throughput chart shows completions over a recent 200 ms window, and the other two charts show live goroutine and heap samples. Every chart labels its X axis with time values in milliseconds.
+
+Goroutines are sampled about every 10 ms and heap usage about every 50 ms, with additional samples at the start and end. Short-lived peaks can be missed. Neither resource metric is isolated from the rest of the server.
+
+Each result includes the Go version, `GOMAXPROCS`, and `num_cpu`. Use the same workload parameters, including concurrency and queue size, and the same environment when comparing results. Repeated runs show variation; they are not a formal statistical benchmark.
+
+## Configuration
+
+The server is configured through environment variables.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `HOST` | `127.0.0.1` | Address the server listens on |
+| `PORT` | `8080` | Port the server listens on |
+| `GOMAXPROCS` | Go runtime default | Maximum number of CPUs that can execute Go code simultaneously |
+
+```bash
+PORT=9090 GOMAXPROCS=2 go run ./cmd/server
 ```
 
-Hold these still when you compare:
+In Windows PowerShell:
 
-- Go version
-- `GOMAXPROCS`
-- task count
-- iterations
-- repetitions
-- Docker CPU limit
-- operating system or container environment
+```powershell
+$env:HOST = "127.0.0.1"
+$env:PORT = "9090"
+$env:GOMAXPROCS = "2"
+go run ./cmd/server
+```
 
-Results live in memory. A restart drops them, and the process keeps 32 finished jobs. There are no accounts. This is not a public service, and the workload is synthetic.
+When `GOMAXPROCS` is unset, Go chooses its default based on available CPUs and, on Linux, the container's CPU limit. Keep the effective value consistent across comparisons.
+
+On `SIGINT` or `SIGTERM`, the server cancels the active benchmark and shuts down. HTTP shutdown and waiting for the benchmark share a 10-second timeout.
+
+## Run with Docker
+
+With Docker Compose:
+
+```bash
+docker compose up --build
+```
+
+Open [http://127.0.0.1:8080](http://127.0.0.1:8080). Compose publishes the port on localhost only. Inside the container, the server listens on `0.0.0.0` and runs as a non-root user.
+
+To set `GOMAXPROCS` for the container:
+
+```bash
+GOMAXPROCS=2 docker compose up --build
+```
+
+```powershell
+$env:GOMAXPROCS = "2"
+docker compose up --build
+```
+
+Leaving `GOMAXPROCS` unset or empty uses the Go runtime default. To stop and remove the container, run `docker compose down`.
+
+Without Compose:
+
+```bash
+docker build -t go-concurrency-lab .
+docker run --rm -p 127.0.0.1:8080:8080 go-concurrency-lab
+```
 
 ## HTTP API
 
-```text
-GET  /health
-POST /api/benchmarks
-GET  /api/benchmarks/{id}
-POST /api/benchmarks/{id}/cancel
-GET  /api/benchmarks/{id}/stream
-GET  /api/benchmarks/{id}/export.json
-GET  /api/benchmarks/{id}/export.csv
-```
-
 | Route | Purpose |
 | --- | --- |
-| `GET /health` | Returns `ok` when the process is up |
-| `POST /api/benchmarks` | Starts one benchmark |
-| `GET /api/benchmarks/{id}` | Returns status, summaries, and a downsampled series |
-| `POST /api/benchmarks/{id}/cancel` | Stops a running benchmark |
-| `GET /api/benchmarks/{id}/stream` | Server-Sent Events, about every 100 ms |
-| `GET /api/benchmarks/{id}/export.json` | Downloads every task sample |
+| `GET /health` | Returns `ok` |
+| `POST /api/benchmarks` | Starts one benchmark for one strategy; returns `202` with `id` and `status` |
+| `GET /api/benchmarks/{id}` | Returns the configuration, status, progress, and summaries of finished repetitions |
+| `POST /api/benchmarks/{id}/cancel` | Cancels a running benchmark and waits until it stops |
+| `GET /api/benchmarks/{id}/stream` | Streams Server-Sent Events |
+| `GET /api/benchmarks/{id}/export.json` | Downloads the full results, including every completed task |
 | `GET /api/benchmarks/{id}/export.csv` | Downloads one summary row per repetition |
 
-Status codes:
-
-- `202 Accepted` means the benchmark was accepted and started.
-- `200 OK` means a status, a result, a cancel, or an export was returned.
-- `400 Bad Request` means the JSON, the `Content-Type`, or the configuration is invalid. The body must be a single JSON object with `Content-Type: application/json`. A charset parameter is accepted.
-- `404 Not Found` means that benchmark id does not exist.
-- `409 Conflict` means another benchmark already holds the process, or an export was requested while a run is still going.
+Example:
 
 ```bash
 curl -X POST http://127.0.0.1:8080/api/benchmarks \
@@ -205,46 +176,115 @@ curl -X POST http://127.0.0.1:8080/api/benchmarks \
   }'
 ```
 
-Closing the progress stream only stops the events. It does not cancel the benchmark. Stop a run with `POST /api/benchmarks/{id}/cancel`. Stopping the process cancels the active run as well.
+The response looks like this:
 
-## Export
-
-After a run finishes, select its row in the dashboard, or call the export routes:
-
-```text
-http://127.0.0.1:8080/api/benchmarks/{id}/export.json
-http://127.0.0.1:8080/api/benchmarks/{id}/export.csv
+```json
+{"id":"ac3bb0378d2faa8a","status":"running"}
 ```
 
-- JSON contains every task sample: completion time, end-to-end latency, and service time. Use it for a detailed look.
-- CSV contains one summary row per repetition. Use it in a spreadsheet or for a statistical pass.
-- Export is refused while the benchmark is still running. Completed, cancelled, and failed runs can be exported.
+Use the returned `id` to fetch the result or follow progress:
+
+```bash
+ID=ac3bb0378d2faa8a  # use the id returned above
+curl http://127.0.0.1:8080/api/benchmarks/$ID
+curl -N http://127.0.0.1:8080/api/benchmarks/$ID/stream
+curl -OJ http://127.0.0.1:8080/api/benchmarks/$ID/export.csv
+```
+
+For a CPU benchmark, send a body such as:
+
+```json
+{"strategy":"fanout","workload":"cpu","tasks":40,"iterations":4000,"runs":1}
+```
+
+The stream sends `progress` events immediately and about every 100 ms, followed by a `done` event. Closing the stream does not stop the benchmark. Cancelling a finished benchmark leaves its result unchanged.
+
+A benchmark has one of four statuses: `running`, `completed`, `cancelled`, or `failed`. Cancelled benchmarks retain the tasks that completed.
+
+### Request parameters
+
+Send one JSON object with `Content-Type: application/json`, up to 1 MiB. `strategy`, `workload`, `tasks`, and `runs` are required. The API does not apply the dashboard's initial form values. Unknown fields are rejected with `400` and a message such as `unknown field "queue_szie"`.
+
+| Parameter | Allowed values |
+| --- | --- |
+| `strategy` | `sequential`, `fanout`, `semaphore`, `worker_pool` |
+| `workload` | `cpu`, `sleep` |
+| `tasks` | 1–100,000 tasks per repetition |
+| `runs` | 1–20 repetitions; `tasks * runs` must be at most 100,000 |
+| `concurrency` | 1–10,000 for `semaphore` and `worker_pool`; 0–10,000 for the other strategies, which ignore it |
+| `queue_size` | 0–100,000; omitted means 0 |
+| `iterations` | 0–100,000,000; negative values are rejected for both workloads |
+| `bytes` | 0–16,777,216 (16 MiB); negative values are rejected for both workloads |
+| `task_ms` | 1–60,000 for `sleep`, where it is required; negative values are rejected for both workloads |
+
+For `cpu`, at least one of `iterations` and `bytes` must be positive.
+
+### Responses and errors
+
+Errors are returned as JSON with an `error` field.
+
+| Status | Meaning |
+| --- | --- |
+| `200 OK` | Result, cancellation, or export returned successfully |
+| `202 Accepted` | Benchmark started |
+| `400 Bad Request` | Invalid content type, JSON, unknown field, or configuration |
+| `404 Not Found` | Unknown or evicted benchmark ID |
+| `409 Conflict` | Another benchmark is running, or an export was requested before the benchmark finished |
+
+When another benchmark is running, the `409` response also contains its `active_id`.
+
+Results returned by `GET /api/benchmarks/{id}` include a reduced series for each repetition, used for charting. Duration fields ending in `_ms` are in milliseconds; heap values in `resources` are in bytes.
+
+### Exports
+
+In the dashboard, select a results row and click **Export JSON** or **Export CSV**. The export covers all repetitions of the benchmark for that row's strategy, including a partial repetition if the benchmark was cancelled.
+
+- **JSON** contains the configuration, environment, summaries, and all completed task samples. Each sample has the task ID, completion time relative to the start of its repetition (`at_ms`), end-to-end latency (`e2e_ms`), and service time (`service_ms`).
+- **CSV** contains one summary row per repetition, with the benchmark ID, status, strategy, workload, `tasks`, `concurrency`, and `queue_size`. It does not include individual samples, `iterations`, `bytes`, `task_ms`, or environment details; use JSON to preserve those.
+
+Exports are available for completed, cancelled, and failed benchmarks.
+
+## Limitations
+
+- Only one benchmark runs at a time in a server process. The dashboard uses separate requests to compare strategies.
+- The server stores at most 32 benchmarks in memory, including a running one. Starting a new benchmark evicts the oldest stored results when necessary. Restarting the server deletes all results, so export anything you want to keep. There is no endpoint that lists previous benchmarks.
+- The server has no authentication. Setting `HOST=0.0.0.0` exposes the dashboard and API to other machines that can reach the port.
+- Workloads are synthetic. Timings depend on the Go version, `GOMAXPROCS`, other processes, and container CPU limits. The runner performs no warm-up or forced garbage collection between repetitions.
 
 ## Project structure
 
 ```text
-cmd/server/          HTTP server entrypoint and lifecycle
-internal/api/        HTTP handlers, SSE, validation and exports
-internal/benchmark/  workloads, strategies, metrics and runner
-internal/storage/    in-memory benchmark records
+cmd/server/          HTTP server entrypoint, static files and shutdown
+internal/api/        HTTP handlers, request decoding, SSE and exports
+internal/benchmark/  Configuration validation, workloads, strategies and metrics
+internal/storage/    In-memory benchmark records
+web/index.html       Dashboard page
+web/styles.css       Dashboard styles
 web/src/             TypeScript dashboard source
-web/build/           Compiled frontend embedded in the binary
+web/build/           Compiled TypeScript embedded in the binary
+web/embed.go         Embeds the dashboard files
+docs/                Demo GIF, recording script and recording instructions
+docs/archive/        Outdated README plan, kept for reference
+.github/workflows/   CI workflow
 ```
-
-Change the page in `web/src`, then regenerate `web/build`. The server embeds those compiled files.
 
 ## Development and testing
 
 From the repository root:
 
 ```bash
+go build ./...
+go vet ./...
 go test -race ./...
 ```
 
+To change the frontend, use Node.js 22 (the version used by CI) and TypeScript 5.9.3, which is installed from the lockfile. Edit `web/src`, rebuild, and commit the updated `web/build` files. Rebuild or restart the Go server to include the changes; this also applies to changes to `web/index.html` and `web/styles.css`.
+
+From the repository root:
+
 ```bash
-cd web
-npm ci
-npm run build
+(cd web && npm ci && npm run build)
+git diff -- web/build
 ```
 
 Windows PowerShell:
@@ -253,44 +293,18 @@ Windows PowerShell:
 Set-Location web
 npm ci
 npm run build
+git diff -- build
+Set-Location ..
 ```
 
-CI runs on every push and pull request. One job runs `go test -race ./...`. The other runs `npm ci`, builds the TypeScript, and fails if `web/build` does not match the source.
+CI runs on every push and pull request. The Go job uses the version specified in `go.mod` and runs `go test -race ./...`. The frontend job installs dependencies, builds the TypeScript, and fails if the tracked files in `web/build` differ from the rebuilt output.
 
 ## Troubleshooting
 
-### The port is busy
-
-```bash
-PORT=9090 go run ./cmd/server
-```
-
-```powershell
-$env:PORT = "9090"
-go run ./cmd/server
-```
-
-### Health check
-
-```bash
-curl http://127.0.0.1:8080/health
-```
-
-The body is:
-
-```text
-ok
-```
-
-### The Docker service is not healthy
-
-Open [http://127.0.0.1:8080/health](http://127.0.0.1:8080/health). The container must be listening on `0.0.0.0`, which Compose sets with `HOST`.
-
-### The dashboard does not match the source
-
-```bash
-(cd web && npm ci && npm run build) && git diff -- web/build
-```
+- **The port is busy:** start the server with another port, for example `PORT=9090 go run ./cmd/server`.
+- **Check whether the server responds:** `curl http://127.0.0.1:8080/health` should return `ok`.
+- **The dashboard says a benchmark is already running:** choose **Attach** to follow it, or **Cancel running** to cancel it and start the requested run.
+- **The Docker service is not healthy:** check `docker compose ps` and `docker compose logs server`. Make sure nothing else is using host port 8080 and that the container listens on `0.0.0.0`.
 
 ## License
 
