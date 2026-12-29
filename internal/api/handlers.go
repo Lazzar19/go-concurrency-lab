@@ -11,6 +11,7 @@ import (
 	"mime"
 	"net/http"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -80,8 +81,9 @@ func (h *Handler) Start(w http.ResponseWriter, r *http.Request) {
 	}
 	var cfg benchmark.Config
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
+	dec.DisallowUnknownFields()
 	if err := dec.Decode(&cfg); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid JSON")
+		writeError(w, http.StatusBadRequest, decodeErrorMessage(err))
 		return
 	}
 	if err := dec.Decode(&struct{}{}); err != io.EOF {
@@ -328,6 +330,14 @@ func pointFrom(task benchmark.TaskResult) seriesPoint {
 
 func durationMS(d time.Duration) float64 {
 	return float64(d) / float64(time.Millisecond)
+}
+
+func decodeErrorMessage(err error) string {
+	msg := err.Error()
+	if strings.HasPrefix(msg, "json: unknown field ") {
+		return strings.TrimPrefix(msg, "json: ")
+	}
+	return "invalid JSON"
 }
 
 func writeError(w http.ResponseWriter, code int, msg string) {

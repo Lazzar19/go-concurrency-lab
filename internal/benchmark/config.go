@@ -84,6 +84,15 @@ func (c Config) Validate() error {
 	if c.QueueSize < 0 || c.QueueSize > MaxQueueSize {
 		return fmt.Errorf("%w: queue_size must be from 0 to %d", ErrInvalidConfig, MaxQueueSize)
 	}
+	if c.Iterations < 0 {
+		return fmt.Errorf("%w: iterations must be >= 0", ErrInvalidConfig)
+	}
+	if c.Bytes < 0 {
+		return fmt.Errorf("%w: bytes must be >= 0", ErrInvalidConfig)
+	}
+	if c.TaskMS < 0 {
+		return fmt.Errorf("%w: task_ms must be >= 0", ErrInvalidConfig)
+	}
 	if c.Iterations > MaxIterations {
 		return fmt.Errorf("%w: iterations must be at most %d", ErrInvalidConfig, MaxIterations)
 	}
@@ -110,9 +119,6 @@ func (c Config) Validate() error {
 
 	switch c.Workload {
 	case WorkloadCPU:
-		if c.Iterations < 0 || c.Bytes < 0 {
-			return fmt.Errorf("%w: iterations and bytes must be >= 0", ErrInvalidConfig)
-		}
 		if c.Iterations < 1 && c.Bytes < 1 {
 			return fmt.Errorf("%w: cpu workload requires iterations or bytes", ErrInvalidConfig)
 		}
