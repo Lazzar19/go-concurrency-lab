@@ -1,5 +1,7 @@
 # Plan za poboljšanje `README.md`
 
+> **Outdated.** This file is an old README plan. Most of the work is already in `README.md`. The troubleshooting command near the end (`cd web` then `git diff -- web/build`) is wrong: after `cd web` that path checks `web/web/build`. Use the command in the current README instead.
+
 Ovaj dokument navodi sve predložene izmene za unapređenje dokumentacije projekta `go-concurrency-lab`.
 
 ## Cilj
