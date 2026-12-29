@@ -54,11 +54,25 @@ interface EnvironmentJSON {
   num_cpu?: number;
 }
 
+interface ConfigJSON {
+  strategy: StrategyId;
+  workload: Workload;
+  tasks: number;
+  concurrency: number;
+  queue_size: number;
+  runs: number;
+  iterations?: number;
+  bytes?: number;
+  task_ms?: number;
+}
+
 interface BenchmarkJSON {
   id: string;
   status: string;
   error?: string;
   environment?: EnvironmentJSON;
+  config?: ConfigJSON;
+  progress?: ProgressJSON | null;
   runs?: RunJSON[];
 }
 
@@ -189,6 +203,12 @@ function median(values: number[]): number | null {
   return (sorted[mid - 1] + sorted[mid]) / 2;
 }
 
+function runIsComplete(run: RunJSON, response: BenchmarkJSON | null | undefined): boolean {
+  const tasks = response?.config?.tasks;
+  if (typeof tasks === "number" && tasks > 0) return run.tasks_completed >= tasks;
+  return response?.status === "completed";
+}
+
 function setRunning(running: boolean): void {
   state.running = running;
   must<HTMLButtonElement>("compare").disabled = running;
@@ -282,17 +302,20 @@ function renderTable(): void {
   if (!body) return;
   body.replaceChildren();
   for (const strategy of STRATEGIES) {
-    const runs = state.results[strategy.id]?.response?.runs;
+    const response = state.results[strategy.id]?.response;
+    const runs = response?.runs;
     if (!runs?.length) continue;
-    const mid = median(runs.map((run) => run.throughput));
+    const complete = runs.filter((run) => runIsComplete(run, response));
+    const mid = median(complete.map((run) => run.throughput));
     runs.forEach((run, index) => {
       const row = document.createElement("tr");
       const selected = state.focus?.strategy === strategy.id && state.focus.run === index;
-      if (selected) row.className = "selected";
+      const partial = !runIsComplete(run, response);
+      row.className = [selected ? "selected" : "", partial ? "partial" : ""].filter(Boolean).join(" ");
       row.tabIndex = 0;
       const cells = [
         strategy.label,
-        String(index + 1),
+        partial ? String(index + 1) + " (partial)" : String(index + 1),
         formatRate(run.throughput),
         formatRate(mid),
         formatMS(run.e2e.p50_ms),
@@ -433,55 +456,228 @@ function pushLive(strategy: StrategyId, progress: ProgressJSON): void {
   trim(entry.live.heap);
 }
 
+function applyProgress(strategy: StrategyId, progress: ProgressJSON): void {
+  state.progress = progress;
+  pushLive(strategy, progress);
+  renderProgress();
+  drawCharts();
+}
+
+function applyFinished(strategy: StrategyId, full: BenchmarkJSON): void {
+  const entry = state.results[strategy];
+  if (entry) entry.response = full;
+  const count = full.runs?.length ?? 0;
+  state.focus = { strategy, run: Math.max(0, count - 1) };
+  const env = full.environment;
+  if (env?.go_version) {
+    state.message = env.go_version + " · GOMAXPROCS " + env.gomaxprocs + " · " + env.num_cpu + " CPUs";
+  }
+  renderAll();
+}
+
+async function fetchBenchmark(id: string): Promise<BenchmarkJSON> {
+  const res = await fetch("/api/benchmarks/" + id);
+  if (!res.ok) throw new Error("HTTP " + res.status);
+  return (await res.json()) as BenchmarkJSON;
+}
+
+function hideBusy(): void {
+  must<HTMLElement>("busy").hidden = true;
+}
+
+function offerBusyChoice(activeId: string): Promise<"attach" | "cancel"> {
+  return new Promise((resolve) => {
+    const box = must<HTMLElement>("busy");
+    must<HTMLElement>("busy-text").textContent =
+      "Benchmark " + activeId + " is already running. Attach to it, or cancel it before starting another run.";
+    box.hidden = false;
+    const attachBtn = must<HTMLButtonElement>("busy-attach");
+    const cancelBtn = must<HTMLButtonElement>("busy-cancel");
+    const finish = (choice: "attach" | "cancel"): void => {
+      attachBtn.removeEventListener("click", onAttach);
+      cancelBtn.removeEventListener("click", onCancel);
+      hideBusy();
+      resolve(choice);
+    };
+    const onAttach = (): void => finish("attach");
+    const onCancel = (): void => finish("cancel");
+    attachBtn.addEventListener("click", onAttach);
+    cancelBtn.addEventListener("click", onCancel);
+  });
+}
+
+function knownStrategy(value: string | undefined): StrategyId | null {
+  if (!value) return null;
+  return STRATEGIES.some((item) => item.id === value) ? (value as StrategyId) : null;
+}
+
 function watch(id: string, strategy: StrategyId): Promise<string> {
   return new Promise((resolve, reject) => {
-    const source = new EventSource("/api/benchmarks/" + id + "/stream");
-    activeSocket = source;
+    let source: EventSource | null = null;
     let settled = false;
+    let polling = false;
+    let pollTimer = 0;
+    let reconnectTimer = 0;
+
+    const stopTimers = (): void => {
+      if (pollTimer) window.clearTimeout(pollTimer);
+      if (reconnectTimer) window.clearTimeout(reconnectTimer);
+      pollTimer = 0;
+      reconnectTimer = 0;
+    };
+
+    const closeSource = (): void => {
+      if (!source) return;
+      source.close();
+      if (activeSocket === source) activeSocket = null;
+      source = null;
+    };
+
     const finish = (fn: () => void): void => {
       if (settled) return;
       settled = true;
-      source.close();
-      if (activeSocket === source) activeSocket = null;
+      stopTimers();
+      closeSource();
       fn();
     };
-    source.addEventListener("progress", (event) => {
-      const progress = JSON.parse((event as MessageEvent<string>).data) as ProgressJSON;
-      state.progress = progress;
-      pushLive(strategy, progress);
-      renderProgress();
-      drawCharts();
-    });
-    source.addEventListener("done", (event) => {
-      const payload = JSON.parse((event as MessageEvent<string>).data) as { status: string };
+
+    const settleFromView = (full: BenchmarkJSON, status: string): void => {
       finish(() => {
-        fetch("/api/benchmarks/" + id)
-          .then((res) => res.json() as Promise<BenchmarkJSON>)
+        applyFinished(strategy, full);
+        state.outcome = status;
+        if (status === "failed") {
+          reject(new Error(full.error || "benchmark failed"));
+          return;
+        }
+        if (status === "cancelled") stopQueue = true;
+        resolve(status);
+      });
+    };
+
+    const pollUntilDone = (): void => {
+      if (settled || polling) return;
+      polling = true;
+      const tick = (): void => {
+        pollTimer = 0;
+        if (settled) {
+          polling = false;
+          return;
+        }
+        void fetchBenchmark(id)
           .then((full) => {
-            const entry = state.results[strategy];
-            if (entry) entry.response = full;
-            const count = full.runs?.length ?? 0;
-            state.focus = { strategy, run: Math.max(0, count - 1) };
-            const env = full.environment;
-            if (env?.go_version) {
-              state.message = env.go_version + " · GOMAXPROCS " + env.gomaxprocs + " · " + env.num_cpu + " CPUs";
-            }
-            renderAll();
-            state.outcome = payload.status;
-            if (payload.status === "failed") {
-              reject(new Error(full.error || "benchmark failed"));
+            if (settled) {
+              polling = false;
               return;
             }
-            if (payload.status === "cancelled") stopQueue = true;
-            resolve(payload.status);
+            if (source && source.readyState === EventSource.OPEN) {
+              polling = false;
+              return;
+            }
+            if (full.progress) applyProgress(strategy, full.progress);
+            if (full.status !== "running") {
+              polling = false;
+              settleFromView(full, full.status);
+              return;
+            }
+            pollTimer = window.setTimeout(tick, 250);
           })
-          .catch(reject);
-      });
-    });
-    source.onerror = () => {
-      finish(() => reject(new Error("live stream closed")));
+          .catch(() => {
+            if (settled) {
+              polling = false;
+              return;
+            }
+            pollTimer = window.setTimeout(tick, 500);
+          });
+      };
+      tick();
     };
+
+    const connect = (): void => {
+      if (settled) return;
+      closeSource();
+      source = new EventSource("/api/benchmarks/" + id + "/stream");
+      activeSocket = source;
+      source.onopen = () => {
+        if (settled) return;
+        if (pollTimer) {
+          window.clearTimeout(pollTimer);
+          pollTimer = 0;
+        }
+        polling = false;
+        if (state.message === "Live stream dropped; still tracking") {
+          state.message = "";
+          renderProgress();
+        }
+      };
+      source.addEventListener("progress", (event) => {
+        const progress = JSON.parse((event as MessageEvent<string>).data) as ProgressJSON;
+        applyProgress(strategy, progress);
+      });
+      source.addEventListener("done", (event) => {
+        const payload = JSON.parse((event as MessageEvent<string>).data) as { status: string };
+        finish(() => {
+          fetchBenchmark(id)
+            .then((full) => {
+              applyFinished(strategy, full);
+              state.outcome = payload.status;
+              if (payload.status === "failed") {
+                reject(new Error(full.error || "benchmark failed"));
+                return;
+              }
+              if (payload.status === "cancelled") stopQueue = true;
+              resolve(payload.status);
+            })
+            .catch(reject);
+        });
+      });
+      source.onerror = () => {
+        if (settled) return;
+        closeSource();
+        state.message = "Live stream dropped; still tracking";
+        renderProgress();
+        pollUntilDone();
+        if (!reconnectTimer) {
+          reconnectTimer = window.setTimeout(() => {
+            reconnectTimer = 0;
+            connect();
+          }, 1000);
+        }
+      };
+    };
+
+    connect();
   });
+}
+
+async function attachToBenchmark(id: string, fallback: StrategyId): Promise<string> {
+  const full = await fetchBenchmark(id);
+  const strategy = knownStrategy(full.config?.strategy) ?? fallback;
+  state.activeStrategy = strategy;
+  state.activeId = id;
+  if (!state.results[strategy]) {
+    state.results[strategy] = { live: emptyLive(), response: null };
+  }
+  if (full.progress) applyProgress(strategy, full.progress);
+  if (full.status !== "running") {
+    applyFinished(strategy, full);
+    state.outcome = full.status;
+    if (full.status === "failed") throw new Error(full.error || "benchmark failed");
+    if (full.status === "cancelled") stopQueue = true;
+    return full.status;
+  }
+  renderAll();
+  return watch(id, strategy);
+}
+
+async function recoverBusy(activeId: string, strategy: StrategyId): Promise<string> {
+  const choice = await offerBusyChoice(activeId);
+  if (choice === "attach") return attachToBenchmark(activeId, strategy);
+  const cancelRes = await fetch("/api/benchmarks/" + activeId + "/cancel", { method: "POST" });
+  if (!cancelRes.ok) {
+    const body = (await cancelRes.json().catch(() => ({}))) as { error?: string };
+    throw new Error(body.error || "HTTP " + cancelRes.status);
+  }
+  return runStrategy(strategy);
 }
 
 async function runStrategy(strategy: StrategyId): Promise<string> {
@@ -494,7 +690,8 @@ async function runStrategy(strategy: StrategyId): Promise<string> {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(configFor(strategy)),
   });
-  const body = (await res.json().catch(() => ({}))) as { id?: string; error?: string };
+  const body = (await res.json().catch(() => ({}))) as { id?: string; error?: string; active_id?: string };
+  if (res.status === 409 && body.active_id) return recoverBusy(body.active_id, strategy);
   if (!res.ok || !body.id) throw new Error(body.error || "HTTP " + res.status);
   state.activeId = body.id;
   if (stopQueue) {
@@ -523,6 +720,7 @@ async function runQueue(strategies: StrategyId[]): Promise<void> {
   } catch (err) {
     showError(err instanceof Error ? err.message : "run failed");
   } finally {
+    hideBusy();
     state.activeStrategy = "";
     state.activeId = "";
     setRunning(false);

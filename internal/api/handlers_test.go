@@ -14,6 +14,43 @@ import (
 	"github.com/Lazzar19/go-concurrency-lab/internal/storage"
 )
 
+func TestStartRejectsUnknownField(t *testing.T) {
+	_, ts := newTestServer(t)
+	bodies := []string{
+		`{"strategy":"sequential","workload":"cpu","tasks":1,"iterations":1,"runs":1,"task_count":100}`,
+		`{"strategy":"worker_pool","workload":"cpu","tasks":1,"iterations":1,"concurrency":1,"runs":1,"queue_szie":8}`,
+	}
+	for _, body := range bodies {
+		res, raw := postJSON(t, ts.URL+"/api/benchmarks", body)
+		if res.StatusCode != http.StatusBadRequest {
+			t.Fatalf("body %s status = %d, want 400 (%s)", body, res.StatusCode, raw)
+		}
+		var payload struct {
+			Error string `json:"error"`
+		}
+		if err := json.Unmarshal(raw, &payload); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(payload.Error, "unknown field") {
+			t.Fatalf("error = %q, want unknown field", payload.Error)
+		}
+	}
+
+	res, raw := postJSON(t, ts.URL+"/api/benchmarks", `{"strategy":"worker_pool","workload":"cpu","tasks":1,"iterations":1,"concurrency":1,"runs":1,"queue_szie":8}`)
+	if res.StatusCode != http.StatusBadRequest {
+		t.Fatalf("status = %d (%s)", res.StatusCode, raw)
+	}
+	var payload struct {
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload.Error != `unknown field "queue_szie"` {
+		t.Fatalf("error = %q", payload.Error)
+	}
+}
+
 func TestStartRejectsInvalidConfig(t *testing.T) {
 	_, ts := newTestServer(t)
 	bodies := []string{
@@ -22,6 +59,8 @@ func TestStartRejectsInvalidConfig(t *testing.T) {
 		`{"strategy":"sequential","workload":"cpu","tasks":100001,"iterations":1,"runs":1}`,
 		`{"strategy":"worker_pool","workload":"cpu","tasks":1,"iterations":1,"concurrency":0,"runs":1}`,
 		`{"strategy":"nope","workload":"cpu","tasks":1,"iterations":1,"runs":1}`,
+		`{"strategy":"sequential","workload":"sleep","tasks":1,"task_ms":5,"iterations":-5,"runs":1}`,
+		`{"strategy":"sequential","workload":"cpu","tasks":1,"iterations":1,"task_ms":-1,"runs":1}`,
 	}
 	for _, body := range bodies {
 		res, raw := postJSON(t, ts.URL+"/api/benchmarks", body)

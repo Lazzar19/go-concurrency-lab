@@ -32,12 +32,12 @@ This script:
 3. Waits for `/health` endpoint
 4. Launches headless Chrome browser (1280x800)
 5. Fills form with tuned config and clicks "Compare all"
-6. Captures screenshots at ~12fps during benchmark
+6. Captures screenshots during the benchmark and records a timestamp for each frame
 7. Scrolls to verify all 4 table rows are visible
 8. If any row is cut off, scrolls to document bottom
 9. Throws error if table incomplete after adjustment
 10. Stops capture after 2+ second final hold
-11. Generates optimized GIF with ffmpeg palette (2x time compression)
+11. Generates optimized GIF with ffmpeg palette from real frame timestamps (2x time compression)
 12. Validates GIF and extracts proof frames to `/tmp` only
 13. Stops server using exact PID (no broad pkill)
 14. Verifies no leaked processes (asserts, not warns)
@@ -66,17 +66,19 @@ The recording uses a **tuned sleep-based workload** for visible progress:
 
 This configuration was chosen because:
 - CPU workload completes too fast (<1 second)
-- Sleep workload provides deterministic ~10-12 second demo
+- Sleep workload provides visible progress; sequential alone takes about 24 seconds in real time
 - Shows all 4 strategies: sequential, fanout, semaphore, worker_pool
 
 **Not using preset buttons** - config is hardcoded in script for reproducibility.
 
 ## Time Compression
 
-The GIF uses **2x time compression** (timelapse):
-- Capture: ~20 seconds of real time
-- GIF: ~10 seconds playback (8-15s enforced)
-- Method: ffmpeg `setpts=0.5*PTS` filter with 12fps input/output
+The recording is **accelerated**. Capture waits 83 ms after each screenshot, and each screenshot also takes time, so the real capture rate is below 12 fps.
+
+The GIF is built from the recorded timestamps:
+- Each frame duration comes from the gap to the next timestamp (ffmpeg concat demuxer)
+- Playback then uses **2x time compression** (`setpts=0.5*PTS`)
+- Sequential sleep work alone takes about 24 seconds in real time; the GIF is shorter because of that 2x playback
 - All segments preserved (no truncation)
 - Final table segment: 2+ seconds held in capture
 - Validation: actual final decoded GIF frame shows all 4 table rows

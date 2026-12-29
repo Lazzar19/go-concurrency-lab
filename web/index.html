@@ -71,6 +71,13 @@
           <div class="bar" aria-hidden="true"><span id="bar"></span></div>
           <p class="meta" id="meta"></p>
           <p class="error" id="error" hidden></p>
+          <div class="busy" id="busy" hidden>
+            <p id="busy-text"></p>
+            <div class="busy-actions">
+              <button id="busy-attach" type="button">Attach</button>
+              <button id="busy-cancel" type="button">Cancel running</button>
+            </div>
+          </div>
           <div class="exports" id="exports">
             <button id="export-json" type="button" disabled>Export JSON</button>
             <button id="export-csv" type="button" disabled>Export CSV</button>

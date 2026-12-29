@@ -11,7 +11,7 @@ function draw(canvas, series, options) {
         return;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, width, height);
-    const pad = { left: 58, right: 12, top: 16, bottom: 28 };
+    const pad = { left: 58, right: 12, top: 16, bottom: 42 };
     const plotW = Math.max(1, width - pad.left - pad.right);
     const plotH = Math.max(1, height - pad.top - pad.bottom);
     ctx.fillStyle = "#fbfbfc";
@@ -54,7 +54,20 @@ function draw(canvas, series, options) {
         ctx.stroke();
         ctx.fillText(formatTick(value), 6, y + 4);
     }
-    ctx.fillText(opts.xLabel ?? "ms", pad.left, height - 8);
+    ctx.textAlign = "center";
+    ctx.textBaseline = "top";
+    for (let tick = 0; tick <= 4; tick++) {
+        const x = pad.left + (plotW * tick) / 4;
+        const value = minX + ((maxX - minX) * tick) / 4;
+        ctx.beginPath();
+        ctx.moveTo(x, pad.top + plotH);
+        ctx.lineTo(x, pad.top + plotH + 4);
+        ctx.stroke();
+        ctx.fillText(formatTick(value), x, pad.top + plotH + 6);
+    }
+    ctx.textAlign = "left";
+    ctx.textBaseline = "alphabetic";
+    ctx.fillText(opts.xLabel ?? "ms", pad.left, height - 6);
     for (const line of series) {
         if (!line.data.length)
             continue;

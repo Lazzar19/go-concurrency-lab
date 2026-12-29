@@ -289,10 +289,7 @@ Open [http://127.0.0.1:8080/health](http://127.0.0.1:8080/health). The container
 ### The dashboard does not match the source
 
 ```bash
-cd web
-npm ci
-npm run build
-git diff -- web/build
+(cd web && npm ci && npm run build) && git diff -- web/build
 ```
 
 ## License
