@@ -204,6 +204,7 @@ button:disabled { opacity: 0.38; cursor: not-allowed; }
 
 .meta { grid-column: 1 / -1; grid-row: 3; }
 .error { grid-column: 1 / -1; grid-row: 4; }
+.busy { grid-column: 1 / -1; grid-row: 5; }
 
 .meta {
   color: var(--muted);
@@ -212,6 +213,18 @@ button:disabled { opacity: 0.38; cursor: not-allowed; }
 }
 
 .error { color: var(--danger); }
+
+.busy {
+  display: grid;
+  gap: 8px;
+}
+
+.busy p { margin: 0; }
+
+.busy-actions {
+  display: flex;
+  gap: 16px;
+}
 
 .cards {
   display: grid;
@@ -312,6 +325,7 @@ tbody tr { cursor: pointer; }
 tbody tr:hover td { background: #e8ebf0; }
 tbody tr.selected td { background: var(--selected); }
 tbody tr.selected td:first-child { box-shadow: inset 2px 0 0 var(--ink); }
+tbody tr.partial td { color: var(--muted); }
 
 @media (max-width: 900px) {
   .bench, .mast, .strip { display: block; }
